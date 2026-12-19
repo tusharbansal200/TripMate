@@ -9,6 +9,8 @@ from dotenv import load_dotenv
 from langchain_groq import ChatGroq
 from langchain_mcp_adapters.client import MultiServerMCPClient
 
+BASE_DIR = Path(__file__).resolve().parent
+
 load_dotenv()
 
 os.environ["SSL_CERT_FILE"] = certifi.where()
@@ -16,6 +18,7 @@ os.environ["REQUESTS_CA_BUNDLE"] = certifi.where()
 
 TAVILY_API_KEY = os.getenv("TAVILY_API_KEY")
 AVIATION_STACK_API_KEY = os.getenv("AVIATIONSTACK_API_KEY")
+OPENWEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 
 def _subprocess_env(**updates: str | None) -> dict[str, str]:
     """
@@ -30,6 +33,7 @@ def _subprocess_env(**updates: str | None) -> dict[str, str]:
 
     return env
 
+WEATHER_SERVER_PATH = BASE_DIR / "custom_weather_mcp_server.py"
 UVX_COMMAND = shutil.which("uvx") or "uvx"
 
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -43,7 +47,8 @@ if not GROQ_API_KEY:
 
 llm = ChatGroq(
     model="openai/gpt-oss-120b",
-    api_key=GROQ_API_KEY
+    api_key=GROQ_API_KEY,
+    max_tokens=8000
 )
 
 # =========================================================
@@ -68,6 +73,21 @@ client = MultiServerMCPClient(
             ],
             "env":  _subprocess_env(
                 AVIATION_STACK_API_KEY=AVIATION_STACK_API_KEY,
+            ),
+        },
+        "weather": {
+            "transport": "stdio",
+
+            # Uses the Python executable from the active Conda environment.
+            "command": sys.executable,
+
+            # Uses the weather server inside the current project folder.
+            "args": [
+                str(WEATHER_SERVER_PATH),
+            ],
+
+            "env": _subprocess_env(
+                OPENWEATHER_API_KEY=OPENWEATHER_API_KEY,
             ),
         }
     })
@@ -137,4 +157,60 @@ async def aviation_mcp_call(
     return await aviation_tool.ainvoke(
         tool_args or {}
     )
+
+# =========================================================
+# Weather MCP
+# =========================================================
+
+async def weather_mcp_search(city: str):
+    weather_tool = await _get_server_tool(
+        "weather",
+        "get_current_weather",
+    )
+
+    return await weather_tool.ainvoke(
+        {
+            "city": city,
+        }
+    )
+
+async def forecast_mcp_search(city: str):
+    forecast_tool = await _get_server_tool(
+        "weather",
+        "get_forecast",
+    )
+
+    return await forecast_tool.ainvoke(
+        {
+            "city": city,
+        }
+    )
+
+# =========================================================
+# Destination extractor
+# =========================================================
+
+def extract_destination(query: str) -> str:
+    prompt = f"""
+Extract only the destination city or country from the travel request.
+
+Travel request:
+{query}
+
+Return only the destination name.
+Do not add any explanation.
+"""
+
+    response = llm.invoke(prompt)
+
+    destination = str(
+        response.content
+    ).strip()
+
+    if not destination:
+        raise ValueError(
+            "The destination could not be extracted."
+        )
+
+    return destination
 
