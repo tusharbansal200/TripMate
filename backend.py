@@ -1,3 +1,4 @@
+import asyncio
 import os 
 import certifi
 from dotenv import load_dotenv
@@ -23,8 +24,9 @@ from langchain_core.messages import (
     SystemMessage,
 )
 from langchain_groq import ChatGroq
-from tools.tavily_tool import tavily_search
-from tools.flight_tool import search_flights
+#from tools.tavily_tool import tavily_search
+#from tools.flight_tool import search_flights
+from mcp_client import aviation_mcp_call, tavily_mcp_search
 
 
 def get_database_url():
@@ -74,16 +76,73 @@ class TravelState(TypedDict):
 # Flight Agent
 # =========================
 
+# def flight_agent(state: TravelState):
+#     query = state["user_query"]
+#     flight_data = search_flights(query)
+
+#     return {
+#         "flight_results": flight_data,
+#         "messages": [
+#             AIMessage(content="Flight results fetched.")
+#         ],
+#         "llm_calls": state.get("llm_calls", 0) + 1
+#     }
+
+FLIGHT_AGENT_PROMPT = """
+You are a travel flight expert.
+
+User Query:
+{query}
+
+Airport Information:
+{airport_data}
+
+Airline Information:
+{airline_data}
+
+Generate:
+1. Likely departure airport
+2. Likely arrival airport
+3. Airlines serving this route
+4. Typical flight duration
+5. Estimated airfare range
+6. Peak season pricing warning
+7. Booking advice
+
+Return concise travel guidance.
+"""
+
 def flight_agent(state: TravelState):
+    print("\nINSIDE FLIGHT AGENT\n")
     query = state["user_query"]
-    flight_data = search_flights(query)
+
+    try:
+        airports = asyncio.run(aviation_mcp_call("list_airports"))
+        airlines = asyncio.run(aviation_mcp_call("list_airlines"))
+
+        print("\nAIRPORTS:", airports)
+        print("\nAIRLINES:", airlines)
+
+        prompt = FLIGHT_AGENT_PROMPT.format(
+            query=query,
+            airport_data=str(airports)[:3000],
+            airline_data=str(airlines)[:3000],
+        )
+
+        response = llm.invoke(
+            [
+                SystemMessage(content="You are an expert travel flight planner."),
+                HumanMessage(content=prompt),
+            ]
+        )
+        flight_data = response.content
+    except Exception as exc:
+        flight_data = f"Flight information unavailable: {exc}"
 
     return {
         "flight_results": flight_data,
-        "messages": [
-            AIMessage(content="Flight results fetched.")
-        ],
-        "llm_calls": state.get("llm_calls", 0) + 1
+        "messages": [AIMessage(content="Flight recommendations generated")],
+        "llm_calls": state.get("llm_calls", 0) + 1,
     }
 
 
@@ -92,16 +151,54 @@ def flight_agent(state: TravelState):
 # Hotel Agent
 # =========================
 
+# def hotel_agent(state: TravelState):
+#     query = f"Best hotels for {state['user_query']}"
+#     hotel_results = tavily_search(query)
+
+#     return {
+#         "hotel_results": hotel_results,
+#         "messages": [
+#             AIMessage(content="Hotel information fetched.")
+#         ],
+#         "llm_calls": state.get("llm_calls", 0) + 1
+#     }
+
+
 def hotel_agent(state: TravelState):
-    query = f"Best hotels for {state['user_query']}"
-    hotel_results = tavily_search(query)
+    query = (
+        f"Best hotels for "
+        f"{state['user_query']}"
+    )
+
+    try:
+        hotel_results = asyncio.run(
+            tavily_mcp_search(query)
+        )
+
+    except Exception as exc:
+        print(
+            f"HOTEL AGENT MCP ERROR: "
+            f"{type(exc).__name__}: {exc}",
+            flush=True,
+        )
+
+        hotel_results = (
+            "Live hotel search is temporarily unavailable. "
+            "Provide general accommodation and neighborhood "
+            "guidance based on the destination and clearly "
+            "label it as non-live advice."
+        )
 
     return {
         "hotel_results": hotel_results,
         "messages": [
-            AIMessage(content="Hotel information fetched.")
+            AIMessage(
+                content="Hotel information processed."
+            )
         ],
-        "llm_calls": state.get("llm_calls", 0) + 1
+        "llm_calls": (
+            state.get("llm_calls", 0) + 1
+        ),
     }
 
 
