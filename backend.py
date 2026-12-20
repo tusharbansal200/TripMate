@@ -2,6 +2,7 @@ import asyncio
 import os 
 import certifi
 from dotenv import load_dotenv
+from langchain_openai import ChatOpenAI
 
 load_dotenv()
 
@@ -25,7 +26,7 @@ from langchain_core.messages import (
 )
 from langchain_groq import ChatGroq
 #from tools.tavily_tool import tavily_search
-#from tools.flight_tool import search_flights
+from tools.flight_tool import search_flights
 from mcp_client import aviation_mcp_call, tavily_mcp_search, weather_mcp_search, forecast_mcp_search, extract_destination
 
 
@@ -48,17 +49,22 @@ GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 if not GROQ_API_KEY:
     raise ValueError("GROQ_API_KEY is missing. Please add it to your .env file.")
 
+OPENAI_API_KEY = os.environ["OPENAI_API_KEY"]
+if not OPENAI_API_KEY:
+    raise ValueError("OPENAI_API_KEY is missing. Please add it to your .env file.")
 
 # =========================
 # LLM
 # =========================
 
-llm = ChatGroq(
-    model="openai/gpt-oss-120b",
-    api_key=GROQ_API_KEY,
-    max_tokens=8000
-)
+# llm = ChatGroq(
+#     model="openai/gpt-oss-120b",
+#     api_key=GROQ_API_KEY,
+#     max_tokens=8000
+# )
 
+MODEL = "gpt-4.1-mini"
+llm = ChatOpenAI(model=MODEL, api_key=OPENAI_API_KEY)
 
 # =========================
 # State
@@ -77,17 +83,17 @@ class TravelState(TypedDict):
 # Flight Agent
 # =========================
 
-# def flight_agent(state: TravelState):
-#     query = state["user_query"]
-#     flight_data = search_flights(query)
-
-#     return {
-#         "flight_results": flight_data,
-#         "messages": [
-#             AIMessage(content="Flight results fetched.")
-#         ],
-#         "llm_calls": state.get("llm_calls", 0) + 1
-#     }
+def flight_agent1(state: TravelState):
+    query = state["user_query"]
+    flight_data = search_flights(query)
+    print("\n flights data", flight_data)
+    return {
+        "flight_results": flight_data,
+        "messages": [
+            AIMessage(content="Flight results fetched.")
+        ],
+        "llm_calls": state.get("llm_calls", 0) + 1
+    }
 
 FLIGHT_AGENT_PROMPT = """
 You are a travel flight expert.
@@ -173,8 +179,7 @@ def hotel_agent(state: TravelState):
 
     try:
         hotel_results = asyncio.run(tavily_mcp_search(query))
-        
-
+        print("Hotels: ", hotel_results)
     except Exception as exc:
         print(
             f"HOTEL AGENT MCP ERROR: "
@@ -214,7 +219,8 @@ def weather_agent(state: TravelState):
         weather_data = asyncio.run(weather_mcp_search(city))
 
         forecast_data = asyncio.run(forecast_mcp_search(city))
-
+        print("\nweather_data:", weather_data)
+        print("\nforecast_data:", forecast_data)
         weather_results = f"""
 Current Weather:
 {weather_data}
@@ -337,7 +343,7 @@ Important:
 
 graph = StateGraph(TravelState)
 
-graph.add_node("flight_agent", flight_agent)
+graph.add_node("flight_agent", flight_agent1)
 graph.add_node("hotel_agent", hotel_agent)
 graph.add_node("weather_agent", weather_agent)
 graph.add_node("itinerary_agent", itinerary_agent)
