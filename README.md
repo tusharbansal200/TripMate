@@ -26,24 +26,16 @@ Describe a trip in plain English, for example *"Plan a 7 day Japan trip from Ind
 
 ## Architecture
 
+## Architecture
+
 ```mermaid
 flowchart LR
-    U[User / Web UI] -->|POST /api/travel| API[FastAPI]
-    API --> G
-
-    subgraph G[LangGraph workflow]
-        direction LR
-        F[Flight agent] --> H[Hotel agent] --> W[Weather agent] --> I[Itinerary agent] --> FN[Final agent]
-    end
-
-    F -.->|REST tool| AV[(AviationStack API)]
-    H -.->|MCP: streamable HTTP| TV[(Tavily MCP server)]
-    W -.->|MCP: stdio, custom server| WS[custom_weather_mcp_server.py]
-    WS --> OW[(OpenWeather API)]
-
-    I --> LLM[(OpenAI gpt-4.1-mini)]
-    FN --> LLM
-    G <-->|checkpoints| PG[(PostgreSQL)]
+    A([User request]) --> B["✈️ Flight agent<br/>AviationStack"]
+    B --> C["🏨 Hotel agent<br/>Tavily MCP"]
+    C --> D["🌦️ Weather agent<br/>Weather MCP"]
+    D --> E["🗺️ Itinerary agent<br/>LLM"]
+    E --> F["📋 Final agent<br/>LLM"]
+    F --> G([Trip plan])
 ```
 
 The agents run **sequentially** and share one typed state (`TravelState`) containing `messages`, `user_query`, `flight_results`, `hotel_results`, `weather_results`, `itinerary` and `llm_calls`.
