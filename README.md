@@ -1,8 +1,8 @@
 # ✈️ TripMate AI
 
-**A multi-agent AI travel planner built with LangGraph, LangChain and the Model Context Protocol (MCP).**
+**A multi-agent AI travel planner built with LangGraph, LangChain and the Model Context Protocol (MCP), with a supervisor, an input guardrail and human-in-the-loop approval.**
 
-Describe a trip in plain English, for example *"Plan a 7 day Japan trip from India including flights, hotels and sightseeing under 2 lakhs"*. TripMate fetches live flight data, hotel results and weather, then turns them into a complete day-by-day itinerary with a budget estimate.
+Describe a trip in plain English, for example *"Plan a 7 day Japan trip from India including flights, hotels and sightseeing under 2 lakhs"*. TripMate fetches live flight data, hotel results and weather, then drafts a day-by-day itinerary, pauses for your approval or feedback, and produces the final plan with a budget estimate.
 
 ![Python](https://img.shields.io/badge/Python-3.11-blue)
 ![LangGraph](https://img.shields.io/badge/LangGraph-multi--agent-green)
@@ -14,7 +14,10 @@ Describe a trip in plain English, for example *"Plan a 7 day Japan trip from Ind
 
 ## Features
 
-- **Multi-agent workflow** with separate agents for flights, hotels, weather, itinerary and the final response
+- **Supervisor routing:** runs only the specialist agents a request needs
+- **Input guardrail:** an LLM check meant to stop unrelated or harmful requests
+- **Human-in-the-loop:** the graph pauses on a draft using LangGraph `interrupt()` and resumes on approval or feedback
+- **Specialist agents** for flights, hotels, weather, budget and itinerary
 - **Three MCP integration styles in one project:** a custom MCP server, a remote streamable HTTP server, and a stdio server
 - **Live data:** flights (AviationStack), hotels (Tavily), weather and forecast (OpenWeather)
 - **Persistent conversation state** using a PostgreSQL checkpointer, so each chat thread is saved and resumable by `thread_id`
@@ -26,27 +29,45 @@ Describe a trip in plain English, for example *"Plan a 7 day Japan trip from Ind
 
 ## Architecture
 
-## Architecture
-
 ```mermaid
-flowchart LR
-    A([User request]) --> B["✈️ Flight agent<br/>AviationStack"]
-    B --> C["🏨 Hotel agent<br/>Tavily MCP"]
-    C --> D["🌦️ Weather agent<br/>Weather MCP"]
-    D --> E["🗺️ Itinerary agent<br/>LLM"]
-    E --> F["📋 Final agent<br/>LLM"]
+flowchart TD
+    A([User request]) --> S["Supervisor<br/>guardrail + routing"]
+    S -->|blocked| X([Refusal])
+    S -->|selected agents only| P["Flight → Hotel → Weather → Budget"]
+    P --> I["Itinerary agent<br/>draft"]
+    I --> H{"Human approval<br/>interrupt"}
+    H -->|approve or feedback| F["Final agent"]
     F --> G([Trip plan])
 ```
 
-The agents run **sequentially** and share one typed state (`TravelState`) containing `messages`, `user_query`, `flight_results`, `hotel_results`, `weather_results`, `itinerary` and `llm_calls`.
+The selected agents run **sequentially** in a fixed order and share one typed state (`TravelState`). The itinerary agent always runs.
 
-| Step | Agent | What it does | Data source |
-|---|---|---|---|
-| 1 | `flight_agent` | Parses the route from the query, resolves airports to IATA codes, fetches live flights | AviationStack REST API |
-| 2 | `hotel_agent` | Searches for hotels for the destination | Tavily MCP (streamable HTTP) |
-| 3 | `weather_agent` | Extracts the destination city, gets current weather and a short forecast | Custom Weather MCP (stdio) → OpenWeather |
-| 4 | `itinerary_agent` | Combines everything into a practical, budget-aware itinerary | LLM |
-| 5 | `final_agent` | Formats the final answer: summary, flights, hotels, weather, day-by-day plan, budget, recommendations | LLM |
+| Agent | What it does | Data source |
+|---|---|---|
+| `supervisor` | Checks the request, extracts trip constraints, picks agents | OpenAI |
+| `flight_agent` | Parses the route, resolves IATA codes, fetches live flights | AviationStack REST API |
+| `hotel_agent` | Searches for hotels | Tavily MCP |
+| `weather_agent` | Current weather and short forecast for the destination | Custom Weather MCP → OpenWeather |
+| `budget_agent` | Cost categories, risks, savings and feasibility | OpenAI |
+| `itinerary_agent` | Writes the draft itinerary | OpenAI |
+| `human_approval` | Pauses the graph for review | You |
+| `final_agent` | Writes the final answer, applying any feedback | OpenAI |
+
+---
+
+## Guardrails and human-in-the-loop
+
+**Input guardrail.** The supervisor first asks the LLM whether the request is travel related and safe. Blocked requests are routed to `guardrail_blocked`. If the check itself errors, the request is allowed (fail-open).
+
+**Fallback routing.** If the supervisor's JSON can't be parsed, all specialist agents run.
+
+**Approval flow.**
+
+1. `POST /api/travel` returns the draft with `requires_approval: true`.
+2. The paused state is saved in PostgreSQL under the `thread_id`.
+3. `POST /api/travel/approve` resumes the graph. Approval polishes the draft; rejection requires feedback, which the final agent applies.
+
+A revised plan is returned directly, without a second approval round.
 
 ---
 
@@ -56,7 +77,7 @@ The agents run **sequentially** and share one typed state (`TravelState`) contai
 |---|---|
 | Language | Python 3.11 |
 | Agent orchestration | LangGraph (`StateGraph`), LangChain |
-| LLMs | OpenAI `gpt-4.1-mini` (planning and writing agents) via `langchain-openai`; Groq `openai/gpt-oss-120b` (destination extraction) via `langchain-groq` |
+| LLMs | OpenAI `gpt-4.1-mini` (supervisor, guardrail, budget and writing agents) via `langchain-openai`; Groq `openai/gpt-oss-120b` (destination extraction) via `langchain-groq` |
 | MCP | `mcp` (FastMCP) and `langchain-mcp-adapters` (`MultiServerMCPClient`) |
 | State persistence | PostgreSQL with `langgraph-checkpoint-postgres` (`PostgresSaver`), `psycopg` |
 | Backend | FastAPI, Uvicorn, Pydantic, Jinja2 |
@@ -133,10 +154,10 @@ TripMate/
 - API keys for OpenAI, Groq, Tavily, AviationStack and OpenWeather
 - [`uv`](https://docs.astral.sh/uv/) (provides `uvx`), only if you enable the AviationStack MCP server
 
-### 1. Clone the `main-mcp` branch
+### 1. Clone the `main-mcp-guardrails-HITL` branch
 
 ```bash
-git clone -b main-mcp https://github.com/tusharbansal200/TripMate.git
+git clone -b main-mcp-guardrails-HITL https://github.com/tusharbansal200/TripMate.git
 cd TripMate
 ```
 
@@ -196,7 +217,8 @@ docker run -p 8000:8000 --env-file .env tripmate
 | Method | Endpoint | Description |
 |---|---|---|
 | `GET` | `/` | Web UI |
-| `POST` | `/api/travel` | Run the multi-agent planner |
+| `POST` | `/api/travel` | Start a plan; pauses at approval |
+| `POST` | `/api/travel/approve` | Approve or revise the draft |
 | `GET` | `/health` | Health check |
 
 **Request**
@@ -209,29 +231,38 @@ curl -X POST http://127.0.0.1:8000/api/travel \
 
 `thread_id` is optional. Omit it to start a new conversation, or pass a previous value to continue that thread.
 
-**Response**
+**Response (paused for review, trimmed)**
 
 ```json
 {
   "success": true,
   "thread_id": "user_3f9c...",
-  "answer": "## Trip Summary ...",
-  "flight_results": "Live flights from DEL to DXB ...",
-  "hotel_results": "...",
-  "itinerary": "Day 1 ...",
-  "llm_calls": 4
+  "requires_approval": true,
+  "approval_request": "Please review the generated draft itinerary...",
+  "selected_agents": ["flight_agent", "hotel_agent", "budget_agent", "itinerary_agent"],
+  "itinerary": "Day 1 ..."
 }
 ```
+
+**Approve or request changes**
+
+```bash
+curl -X POST http://127.0.0.1:8000/api/travel/approve \
+  -H "Content-Type: application/json" \
+  -d '{"thread_id": "user_3f9c...", "approved": false, "feedback": "Cheaper hotels"}'
+```
+
+Set `approved` to `true` to accept the draft. The final plan is returned in `answer`.
 
 ---
 
 ## How it works
 
-1. The UI sends the request to `POST /api/travel` with an optional `thread_id`.
-2. `run_travel_agent()` invokes the compiled LangGraph graph with that thread's checkpoint config.
-3. Each agent updates the shared `TravelState`; MCP tools are loaded on demand, one server at a time.
-4. If a live tool fails, the agent returns a clearly labelled fallback so the rest of the plan still completes.
-5. The final agent writes a formatted answer, and the API returns it together with the raw flight, hotel and itinerary sections.
+1. The UI sends the request to `POST /api/travel`.
+2. The supervisor applies the guardrail and selects agents.
+3. Each selected agent updates the shared state. If the hotel or weather tool fails, a labelled fallback is used.
+4. The graph pauses at human approval and shows the draft.
+5. Your decision resumes the same thread, and the final agent returns the plan.
 
 ---
 
@@ -240,6 +271,8 @@ curl -X POST http://127.0.0.1:8000/api/travel \
 - [ ] Real fare data through a flight pricing API (e.g. Amadeus)
 - [ ] Run flight, hotel and weather agents in parallel
 - [ ] Let an LLM agent choose MCP tools itself (ReAct-style) instead of fixed calls
+- [ ] Add an output guardrail
+- [ ] Loop back to approval after a revision
 - [ ] Add automated tests and a `.env.example`
 - [ ] Stream results to the UI as each agent finishes
 
