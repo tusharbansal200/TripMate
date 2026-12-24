@@ -82,17 +82,17 @@ class TravelState(TypedDict):
     weather_results: str
 
     #Supervisor and Guardrails state
-    allowed_by_guardrails: bool
-    reason_if_not_allowed_by_guardrails: str
+    guardrail_allowed: bool #allowed_by_guardrails
+    guardrail_reason: str #reason_if_not_allowed_by_guardrails
     selected_agents: list[str]
-    trip_info: dict[str, Any]
+    trip_constraints: dict[str, Any] #trip_info
     supervisor_reasoning: str # reason why supervsior selected given agents
 
     #Budget and HITL state
     budget_results: str
     approval_request: str
     approved: bool
-    human_feedback_if_rejects: str
+    human_feedback: str #human_feedback_if_rejects
     final_response: str
 
 KNOWN_AGENTS = {
